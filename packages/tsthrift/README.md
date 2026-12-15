@@ -48,8 +48,10 @@ const result = await client.getPayment(123456789n);
 ### Metadata selection
 
 `createMetadataLoader` returns a loader accepting a required namespace name or readonly list
-of names. List calls combine dependency closures into one `Metadata[]`, deduplicated by module
-name in selection/dependency order. An empty list returns `[]`; unknown names reject the call.
+of names. List calls combine dependency closures into one `Metadata[]` in selection/dependency
+order, deduplicating equivalent modules while isolating conflicting transitive modules from
+different packages via optional `scope` and `includeScopes` fields. An empty list returns `[]`;
+unknown names reject the call.
 Allowed names are inferred from the dependency keys. Loads are cached per namespace, and rejected
 loads can be retried. For the `metadata` option of `createMetadataClient`, select a known namespace
 in a zero-argument callback: `metadata: () => loadThriftMetadataByNamespaces("payment")`.

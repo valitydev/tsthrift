@@ -1,6 +1,8 @@
 export { createMetadataClient } from "./metadata/client.ts";
 export { createLazyMetadataClient } from "./metadata/lazy-client.ts";
 export { createMetadataLoader, createNamespaceLoader } from "./metadata/loader.ts";
+export { mergeMetadataGroups } from "./metadata/merge.ts";
+export type { MetadataGroup } from "./metadata/merge.ts";
 export type {
   MetadataImportModule,
   MetadataLoaderFn,

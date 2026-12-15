@@ -47,7 +47,7 @@ export async function compileSources(
   if (!entries.length) throw new Error("No Thrift inputs found in the sources");
 
   const pool = options.external ?? [];
-  const known = new Set(pool.map((item) => item.name));
+  const known = new Set(pool.filter((item) => !item.scope).map((item) => item.name));
   const reference = (name: string): ExternalReference | undefined =>
     known.has(name)
       ? {

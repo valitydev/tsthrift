@@ -20,13 +20,13 @@ export function constantReference(
   }
   if (parts.length === 1 && Object.hasOwn(scope.ast.const ?? {}, parts[0]!)) {
     const constant = scope.ast.const![parts[0]!]!;
-    return { scope, value: constant.value, identity: `${scope.path}:${parts[0]}` };
+    return { scope, value: constant.value, identity: `${scope.filename}:${parts[0]}` };
   }
   if (parts.length === 2 && Object.hasOwn(scope.ast.enum ?? {}, parts[0]!)) {
     const member = enumMembers(scope.ast.enum![parts[0]!]!, `${scope.path}:${parts[0]}`).find(
       (item) => item.name === parts[1],
     );
-    if (member) return { scope, value: member.value, identity: `${scope.path}:${name}` };
+    if (member) return { scope, value: member.value, identity: `${scope.filename}:${name}` };
   }
   throw new Error(`Unresolved constant reference ${name} in ${scope.path}`);
 }

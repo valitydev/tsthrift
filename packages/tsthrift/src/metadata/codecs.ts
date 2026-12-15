@@ -1,4 +1,5 @@
 import { MetadataIndex } from "./index.ts";
+import { metadataModuleKey } from "./scope.ts";
 import type { BinaryMode, Field, I64Mode, ValueType } from "./types.ts";
 import * as scalar from "../codecs/scalar.ts";
 import { list, map, set } from "../codecs/collections.ts";
@@ -16,9 +17,9 @@ export class MetadataCodecs {
     readonly binaryMode: BinaryMode = "base64",
   ) {}
 
-  type(type: ValueType, namespace: string, depth = 0): scalar.Codec {
+  type(type: ValueType, namespace: string, depth = 0, scope?: string): scalar.Codec {
     if (depth >= DEFAULT_MAX_DEPTH) throw new Error("Metadata type exceeds nesting limit");
-    const resolved = this.index.resolveType(type, namespace);
+    const resolved = this.index.resolveType(type, namespace, new Set(), scope);
     if (resolved.kind === "primitive") {
       switch (resolved.type) {
         case "bool":
@@ -46,29 +47,40 @@ export class MetadataCodecs {
     }
     if (resolved.kind === "enum") return scalar.i32;
     if (resolved.kind === "complex") {
-      const value = this.type(resolved.type.valueType, resolved.namespace, depth + 1);
+      const value = this.type(
+        resolved.type.valueType,
+        resolved.namespace,
+        depth + 1,
+        resolved.scope,
+      );
       switch (resolved.type.name) {
         case "list":
           return list(value);
         case "set":
           return set(value);
         case "map":
-          return map(this.type(resolved.type.keyType, resolved.namespace, depth + 1), value);
+          return map(
+            this.type(resolved.type.keyType, resolved.namespace, depth + 1, resolved.scope),
+            value,
+          );
         default:
           throw new Error("Unknown metadata container");
       }
     }
-    const identity = `${resolved.namespace}.${resolved.name}`;
-    const cached = this.structs.get(identity);
+    const cacheKey = `${metadataModuleKey(resolved.namespace, resolved.scope)}.${resolved.name}`;
+    const cached = this.structs.get(cacheKey);
     if (cached) return cached;
+    const identity = resolved.scope
+      ? `${resolved.scope}:${resolved.namespace}.${resolved.name}`
+      : `${resolved.namespace}.${resolved.name}`;
     let fields: WireField[] = [];
     const codec = struct(identity, () => fields, resolved.kind === "union");
-    this.structs.set(identity, codec);
-    fields = this.fields(resolved.fields, resolved.namespace, depth + 1);
+    this.structs.set(cacheKey, codec);
+    fields = this.fields(resolved.fields, resolved.namespace, depth + 1, resolved.scope);
     return codec;
   }
 
-  fields(fields: Field[], namespace: string, depth = 0): WireField[] {
+  fields(fields: Field[], namespace: string, depth = 0, scope?: string): WireField[] {
     let implicitId = -1;
     const ids = new Set<number>();
     const names = new Set<string>();
@@ -85,7 +97,7 @@ export class MetadataCodecs {
         throw new Error(`Invalid or duplicate metadata field ${namespace}.${field.name} (${id})`);
       ids.add(id);
       names.add(field.name);
-      const codec = this.type(field.type, namespace, depth);
+      const codec = this.type(field.type, namespace, depth, scope);
       const value =
         field.defaultValue === undefined
           ? undefined
@@ -99,6 +111,8 @@ export class MetadataCodecs {
               new Set(),
               0,
               this.binaryMode,
+              scope,
+              scope,
             );
       return {
         id,
