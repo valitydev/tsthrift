@@ -38,6 +38,13 @@ export function includeTargetScope(
   return current.scope ?? "";
 }
 
+/** Extracts the Thrift module basename from a POSIX include path. */
+function includeBasename(includePath: string): string | undefined {
+  const filename = includePath.split("/").pop();
+  if (!filename) return undefined;
+  return filename.endsWith(".thrift") ? filename.slice(0, -".thrift".length) : filename;
+}
+
 /** Resolves an include entry inside a scope bucket by relative path, raw path, or namespace name. */
 export function lookupIncludeInBucket<T>(
   currentPath: string,
@@ -49,10 +56,12 @@ export function lookupIncludeInBucket<T>(
   const relativePath = new URL(includePath, `https://thrift.invalid/${currentPath}`).pathname.slice(
     1,
   );
+  const basename = includeBasename(includePath);
   return (
     bucket.byPath.get(relativePath) ??
     bucket.byPath.get(includePath) ??
-    bucket.byNamespace.get(alias)
+    bucket.byNamespace.get(alias) ??
+    (basename ? bucket.byNamespace.get(basename) : undefined)
   );
 }
 

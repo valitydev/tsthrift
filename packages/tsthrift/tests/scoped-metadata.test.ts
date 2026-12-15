@@ -7,6 +7,7 @@ import {
   createMetadataClient,
   createMetadataLoader,
   createNamespaceLoader,
+  mergeMetadataGroups,
 } from "../src/index.ts";
 import type { Metadata } from "../src/index.ts";
 import { MetadataCodecs } from "../src/metadata/codecs.ts";
@@ -689,6 +690,173 @@ describe("scoped transitive metadata isolation", () => {
     expect(codec.read(new BinaryReader(writer.finish()))).toEqual(payload);
   });
 
+  test('rewires root-targeted includeScopes (`""`) when nesting repairer alongside pkgD\'s local base', async () => {
+    const domainPkg = createDomainProtoFixture();
+    const fistfulPkg = createFistfulProtoFixture();
+    const repairer: Metadata = {
+      metadataVersion: 1,
+      path: "repairer.thrift",
+      name: "repairer",
+      ast: {
+        include: {
+          base: { path: "base.thrift" },
+          domain: { path: "domain.thrift" },
+          withdrawal_status: { path: "proto/withdrawal_status.thrift" },
+        },
+        struct: {
+          Repair: [
+            { id: 1, name: "directRational", type: "base.Rational", option: "required" },
+            { id: 2, name: "payment", type: "domain.Payment", option: "required" },
+            { id: 3, name: "status", type: "withdrawal_status.Status", option: "required" },
+          ],
+        },
+      },
+    };
+
+    const loadRepairer = createNamespaceLoader({
+      repairer: async () => repairer,
+      base: async () => ({ loadThriftMetadata: domainPkg.loadBase }),
+      domain: async () => ({ loadThriftMetadata: domainPkg.loadDomain }),
+      withdrawal_status: async () => ({ loadThriftMetadata: fistfulPkg.loadWithdrawalStatus }),
+    });
+
+    // Confirm repairer's domain msgpack initially points back to root scope `""` for `base`.
+    const repairerMeta = await loadRepairer();
+    const repairerDomainMsgpack = repairerMeta.find(
+      (m) => m.name === "msgpack" && m.scope === "domain",
+    );
+    expect(repairerDomainMsgpack?.includeScopes).toEqual({ base: "" });
+
+    // Now pkgD imports repairer AND declares its own local `base.thrift`.
+    const localBase: Metadata = {
+      metadataVersion: 1,
+      path: "base.thrift",
+      name: "base",
+      ast: {
+        struct: { LocalOnly: [{ id: 1, name: "flag", type: "bool", option: "required" }] },
+      },
+    };
+    const app: Metadata = {
+      metadataVersion: 1,
+      path: "app.thrift",
+      name: "app",
+      ast: {
+        include: {
+          base: { path: "base.thrift" },
+          repairer: { path: "repairer.thrift" },
+        },
+        struct: {
+          Wrapper: [
+            { id: 1, name: "local", type: "base.LocalOnly", option: "required" },
+            { id: 2, name: "repair", type: "repairer.Repair", option: "required" },
+          ],
+        },
+      },
+    };
+
+    const loadApp = createNamespaceLoader({
+      app: async () => app,
+      base: async () => localBase,
+      repairer: async () => ({ loadThriftMetadata: loadRepairer }),
+    });
+
+    const appMeta = await loadApp();
+    expect(appMeta.filter((m) => m.name === "base")).toHaveLength(3);
+    // `domain`'s msgpack must be rewired from `""` to repairer's moved `damsel/base` scope.
+    const movedDomainBase = appMeta.find((m) => m.name === "base" && m.ast.struct?.Rational);
+    expect(movedDomainBase?.scope).toBe("repairer");
+    const rewiredMsgpack = appMeta.find((m) => m.name === "msgpack" && m.scope === "domain");
+    expect(rewiredMsgpack?.includeScopes).toEqual({ base: "repairer" });
+
+    const index = new MetadataIndex(appMeta);
+    expect(index.getMetadata("base")?.ast.struct?.LocalOnly).toBeDefined();
+    const codec = new MetadataCodecs(index, "bigint").type("Wrapper", "app");
+    const value = {
+      local: { flag: true },
+      repair: {
+        directRational: { p: 1n, q: 2n },
+        payment: {
+          share: { p: 3n, q: 4n },
+          shared: { a: "ok", kind: 10 },
+          wrapped: { payload: { a: "via-rewired-msgpack", kind: 10 } },
+          tag: "damsel-default",
+          kind: 20,
+        },
+        status: {
+          failure: { code: "err" },
+          shared: { b: 7, kind: 100 },
+          wrapped: { payload: { b: 8, kind: 100 } },
+          code: 777,
+          kind: 200,
+        },
+      },
+    };
+    const writer = new BinaryWriter();
+    codec.write(writer, value);
+    expect(codec.read(new BinaryReader(writer.finish()))).toEqual(value);
+  });
+
+  test("disambiguates colliding pre-existing scope names across sibling nested closures", () => {
+    const group1: Metadata[] = [
+      {
+        name: "svc1",
+        path: "svc1.thrift",
+        includeScopes: { base: "domain" },
+        ast: {
+          include: { base: { path: "base.thrift" } },
+          struct: { One: [{ id: 1, name: "v", type: "base.Shared", option: "required" }] },
+        },
+      },
+      {
+        name: "base",
+        path: "base.thrift",
+        scope: "domain",
+        ast: {
+          struct: { Shared: [{ id: 1, name: "a", type: "string", option: "required" }] },
+        },
+      },
+    ];
+    const group2: Metadata[] = [
+      {
+        name: "svc2",
+        path: "svc2.thrift",
+        includeScopes: { base: "domain" },
+        ast: {
+          include: { base: { path: "base.thrift" } },
+          struct: { Two: [{ id: 1, name: "v", type: "base.Shared", option: "required" }] },
+        },
+      },
+      {
+        name: "base",
+        path: "base.thrift",
+        scope: "domain",
+        ast: {
+          struct: { Shared: [{ id: 1, name: "b", type: "i32", option: "required" }] },
+        },
+      },
+    ];
+
+    const merged = mergeMetadataGroups([
+      { entryName: "svc1", modules: group1 },
+      { entryName: "svc2", modules: group2 },
+    ]);
+    const bases = merged.filter((m) => m.name === "base");
+    expect(bases.map((m) => m.scope)).toEqual(["domain", "svc2/domain"]);
+
+    const index = new MetadataIndex(merged);
+    const codecs = new MetadataCodecs(index, "bigint");
+    const c1 = codecs.type("One", "svc1");
+    const c2 = codecs.type("Two", "svc2");
+
+    const w1 = new BinaryWriter();
+    c1.write(w1, { v: { a: "hello" } });
+    expect(c1.read(new BinaryReader(w1.finish()))).toEqual({ v: { a: "hello" } });
+
+    const w2 = new BinaryWriter();
+    c2.write(w2, { v: { b: 42 } });
+    expect(c2.read(new BinaryReader(w2.finish()))).toEqual({ v: { b: 42 } });
+  });
+
   test("negative: rejects duplicate modules in the same scope and invalid scope metadata", () => {
     const baseA: Metadata = {
       name: "base",
@@ -765,5 +933,15 @@ describe("scoped transitive metadata isolation", () => {
       b: async () => otherGroup,
     });
     await expect(load(["a", "b"])).rejects.toThrow("Duplicate metadata module");
+
+    // Single-entry mergeMetadataGroups validates scope metadata consistently.
+    expect(() =>
+      mergeMetadataGroups([
+        {
+          entryName: "a",
+          modules: [{ name: "a", path: "a.thrift", scope: "", ast: {} }],
+        },
+      ]),
+    ).toThrow("Invalid metadata scope");
   });
 });

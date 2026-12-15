@@ -40,14 +40,18 @@ function isValidMetadataShape(item: Metadata): boolean {
  */
 export function mergeMetadataGroups(entries: readonly MetadataGroup[]): Metadata[] {
   if (entries.length === 0) return [];
-  if (entries.length === 1) return [...entries[0]!.modules];
 
   for (const entry of entries) {
     for (const item of entry.modules) {
       if (!isValidMetadataShape(item)) return entries.flatMap((group) => group.modules);
+    }
+  }
+  for (const entry of entries) {
+    for (const item of entry.modules) {
       validateMetadataScope(item.scope, item.includeScopes);
     }
   }
+  if (entries.length === 1) return [...entries[0]!.modules];
 
   let nextId = 0;
   let hasPreexistingScopes = false;

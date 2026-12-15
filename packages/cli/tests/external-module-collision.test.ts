@@ -228,32 +228,164 @@ test("end-to-end bulkoped, repairer, and 3-level pkgD with colliding external ba
     import { createRepairer, loadThriftMetadata as loadRepairer } from "@test/repairer-proto/repairer";
     import { createAppService, loadThriftMetadata as loadApp } from "@test/app-proto/app";
 
-    // Echo transport that decodes raw field 1 struct bytes and reflects them as field 0 reply struct.
-    function createEchoTransport(expectedMethod) {
+    // Explicit wire decode/encode helpers asserting exact Thrift wire types without accessing private reader fields.
+    function readRational(reader) {
+      assert.deepEqual(reader.readFieldBegin(), { type: 10, id: 1 });
+      const p = reader.readI64();
+      assert.deepEqual(reader.readFieldBegin(), { type: 10, id: 2 });
+      const q = reader.readI64();
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { p, q };
+    }
+    function writeRational(writer, { p, q }) {
+      writer.writeFieldBegin(10, 1);
+      writer.writeI64(p);
+      writer.writeFieldBegin(10, 2);
+      writer.writeI64(q);
+      writer.writeFieldStop();
+    }
+    function readDomainContent(reader) {
+      assert.deepEqual(reader.readFieldBegin(), { type: 11, id: 1 });
+      const a = reader.readString();
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { a };
+    }
+    function writeDomainContent(writer, { a }) {
+      writer.writeFieldBegin(11, 1);
+      writer.writeString(a);
+      writer.writeFieldStop();
+    }
+    function readFistfulContent(reader) {
+      assert.deepEqual(reader.readFieldBegin(), { type: 8, id: 1 });
+      const b = reader.readI32();
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { b };
+    }
+    function writeFistfulContent(writer, { b }) {
+      writer.writeFieldBegin(8, 1);
+      writer.writeI32(b);
+      writer.writeFieldStop();
+    }
+    function readPayment(reader) {
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+      const share = readRational(reader);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 2 });
+      const content = readDomainContent(reader);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 3 });
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+      const item = readDomainContent(reader);
+      assert.equal(reader.readFieldBegin().type, 0);
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { share, content, box: { item } };
+    }
+    function writePayment(writer, { share, content, box }) {
+      writer.writeFieldBegin(12, 1);
+      writeRational(writer, share);
+      writer.writeFieldBegin(12, 2);
+      writeDomainContent(writer, content);
+      writer.writeFieldBegin(12, 3);
+      writer.writeFieldBegin(12, 1);
+      writeDomainContent(writer, box.item);
+      writer.writeFieldStop();
+      writer.writeFieldStop();
+    }
+    function readStatus(reader) {
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+      assert.deepEqual(reader.readFieldBegin(), { type: 11, id: 1 });
+      const code = reader.readString();
+      assert.equal(reader.readFieldBegin().type, 0);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 2 });
+      const content = readFistfulContent(reader);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 3 });
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+      const item = readFistfulContent(reader);
+      assert.equal(reader.readFieldBegin().type, 0);
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { failure: { code }, content, box: { item } };
+    }
+    function writeStatus(writer, { failure, content, box }) {
+      writer.writeFieldBegin(12, 1);
+      writer.writeFieldBegin(11, 1);
+      writer.writeString(failure.code);
+      writer.writeFieldStop();
+      writer.writeFieldBegin(12, 2);
+      writeFistfulContent(writer, content);
+      writer.writeFieldBegin(12, 3);
+      writer.writeFieldBegin(12, 1);
+      writeFistfulContent(writer, box.item);
+      writer.writeFieldStop();
+      writer.writeFieldStop();
+    }
+    function readTaskAdjustment(reader) {
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+      const payment = readPayment(reader);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 2 });
+      const status = readStatus(reader);
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { payment, status };
+    }
+    function writeTaskAdjustment(writer, { payment, status }) {
+      writer.writeFieldBegin(12, 1);
+      writePayment(writer, payment);
+      writer.writeFieldBegin(12, 2);
+      writeStatus(writer, status);
+      writer.writeFieldStop();
+    }
+    function createVerifiedTransport(expectedMethod, readArg, writeReply) {
       return async (bytes) => {
         const reader = new BinaryReader(bytes);
         const header = reader.readMessageBegin();
         assert.equal(header.name, expectedMethod);
-        const field = reader.readFieldBegin();
-        assert.equal(field.id, 1);
-        assert.equal(field.type, 12);
-        // Re-encode the exact struct body by slicing the wire bytes before trailing stops.
-        const start = reader.offset;
-        reader.skip(12);
-        const structBytes = bytes.subarray(start, reader.offset);
+        assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+        const decoded = readArg(reader);
         assert.equal(reader.readFieldBegin().type, 0);
         reader.assertDone();
         const writer = new BinaryWriter();
         writer.writeMessageBegin(header.name, MessageType.Reply, header.sequenceId);
         writer.writeFieldBegin(12, 0);
-        const head = writer.finish();
-        const combined = new Uint8Array(head.length + structBytes.length + 1);
-        combined.set(head, 0);
-        combined.set(structBytes, head.length);
-        combined[head.length + structBytes.length] = 0; // final STOP for reply wrapper
-        return combined;
+        writeReply(writer, decoded);
+        writer.writeFieldStop();
+        return writer.finish();
       };
     }
+    const readRepair = (reader) => {
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+      const directShare = readRational(reader);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 2 });
+      const payment = readPayment(reader);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 3 });
+      const status = readStatus(reader);
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { directShare, payment, status };
+    };
+    const writeRepair = (writer, { directShare, payment, status }) => {
+      writer.writeFieldBegin(12, 1);
+      writeRational(writer, directShare);
+      writer.writeFieldBegin(12, 2);
+      writePayment(writer, payment);
+      writer.writeFieldBegin(12, 3);
+      writeStatus(writer, status);
+      writer.writeFieldStop();
+    };
+    const readAppCall = (reader) => {
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 1 });
+      assert.deepEqual(reader.readFieldBegin(), { type: 2, id: 1 });
+      const ok = reader.readBool();
+      assert.equal(reader.readFieldBegin().type, 0);
+      assert.deepEqual(reader.readFieldBegin(), { type: 12, id: 2 });
+      const task = readTaskAdjustment(reader);
+      assert.equal(reader.readFieldBegin().type, 0);
+      return { marker: { ok }, task };
+    };
+    const writeAppCall = (writer, { marker, task }) => {
+      writer.writeFieldBegin(12, 1);
+      writer.writeFieldBegin(2, 1);
+      writer.writeBool(marker.ok);
+      writer.writeFieldStop();
+      writer.writeFieldBegin(12, 2);
+      writeTaskAdjustment(writer, task);
+      writer.writeFieldStop();
+    };
 
     const taskPayload = {
       payment: {
@@ -275,9 +407,10 @@ test("end-to-end bulkoped, repairer, and 3-level pkgD with colliding external ba
     assert.equal(domainMetaList[0].includeScopes, undefined);
 
     // 1. Bulkoped via generated modular loader
+    assert.equal((await loadBulkoped()).filter((m) => m.name === "base").length, 2);
     const bulkClient = createBulkoped({
       endpoint: "unused",
-      transport: createEchoTransport("createTaskAdjustments"),
+      transport: createVerifiedTransport("createTaskAdjustments", readTaskAdjustment, writeTaskAdjustment),
     });
     assert.deepEqual(await bulkClient.createTaskAdjustments(taskPayload), taskPayload);
 
@@ -306,7 +439,7 @@ test("end-to-end bulkoped, repairer, and 3-level pkgD with colliding external ba
       namespace: "bulkoped",
       serviceName: "Bulkoped",
       endpoint: "unused",
-      transport: createEchoTransport("createTaskAdjustments"),
+      transport: createVerifiedTransport("createTaskAdjustments", readTaskAdjustment, writeTaskAdjustment),
     });
     assert.deepEqual(await bulkFromRoot.createTaskAdjustments(taskPayload), taskPayload);
 
@@ -317,7 +450,7 @@ test("end-to-end bulkoped, repairer, and 3-level pkgD with colliding external ba
     };
     const repairClient = createRepairer({
       endpoint: "unused",
-      transport: createEchoTransport("repair"),
+      transport: createVerifiedTransport("repair", readRepair, writeRepair),
     });
     assert.deepEqual(await repairClient.repair(repairPayload), repairPayload);
     const repairMeta = await loadRepairer();
@@ -331,7 +464,7 @@ test("end-to-end bulkoped, repairer, and 3-level pkgD with colliding external ba
     };
     const appClient = createAppService({
       endpoint: "unused",
-      transport: createEchoTransport("submit"),
+      transport: createVerifiedTransport("submit", readAppCall, writeAppCall),
     });
     assert.deepEqual(await appClient.submit(appPayload), appPayload);
     assert.equal((await loadApp()).filter((m) => m.name === "base").length, 3);
@@ -343,7 +476,7 @@ test("end-to-end bulkoped, repairer, and 3-level pkgD with colliding external ba
       namespace: "app",
       serviceName: "AppService",
       endpoint: "unused",
-      transport: createEchoTransport("submit"),
+      transport: createVerifiedTransport("submit", readAppCall, writeAppCall),
     });
     assert.deepEqual(await appJsonClient.submit(appPayload), appPayload);
   `,
