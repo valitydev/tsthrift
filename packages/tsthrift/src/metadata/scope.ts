@@ -44,7 +44,6 @@ export function lookupIncludeInBucket<T>(
   alias: string,
   includePath: string,
   bucket: ScopeBucket<T> | undefined,
-  fallbackName?: string,
 ): T | undefined {
   if (!bucket) return undefined;
   const relativePath = new URL(includePath, `https://thrift.invalid/${currentPath}`).pathname.slice(
@@ -53,8 +52,7 @@ export function lookupIncludeInBucket<T>(
   return (
     bucket.byPath.get(relativePath) ??
     bucket.byPath.get(includePath) ??
-    bucket.byNamespace.get(alias) ??
-    (fallbackName ? bucket.byNamespace.get(fallbackName) : undefined)
+    bucket.byNamespace.get(alias)
   );
 }
 
