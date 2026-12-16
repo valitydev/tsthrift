@@ -40,6 +40,10 @@ export interface Metadata {
   /** Missing only for legacy metadata; newly emitted metadata uses version 1. */
   metadataVersion?: 1;
   build?: { i64: I64Mode; lowerCaseMethods: boolean; binary?: BinaryMode };
+  /** Optional package/closure scope isolating same-named modules from different packages. */
+  scope?: string;
+  /** Optional target scope per include alias when an include crosses into another scope. */
+  includeScopes?: Record<string, string>;
   path: string;
   name: string;
   ast: ThriftAst;

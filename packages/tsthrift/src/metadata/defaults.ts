@@ -1,4 +1,5 @@
 import type { MetadataIndex } from "./index.ts";
+import { metadataModuleKey } from "./scope.ts";
 import type { BinaryMode, I64Mode, ValueType } from "./types.ts";
 import { binaryToString } from "../runtime/binary-converter.ts";
 import { numberToI64 } from "../runtime/i64.ts";
@@ -23,19 +24,23 @@ export function evaluateDefault(
   seen: Set<string> = new Set<string>(),
   depth = 0,
   binaryMode: BinaryMode = "base64",
+  typeScope?: string,
+  valueScope: string | undefined = typeScope,
 ): unknown {
   if (depth >= DEFAULT_MAX_DEPTH) throw new Error("Metadata default exceeds nesting limit");
   const parts = reference(value)?.join(".").split(".");
   if (parts) {
     let owner = scope;
-    if (parts.length > 1 && index.getMetadata(owner)?.ast.include?.[parts[0]!]) {
-      const resolved = index.resolveName(`${parts[0]}.${parts[1]}`, owner);
+    let ownerScope = valueScope;
+    if (parts.length > 1 && index.getMetadata(owner, ownerScope)?.ast.include?.[parts[0]!]) {
+      const resolved = index.resolveName(`${parts[0]}.${parts[1]}`, owner, ownerScope);
       owner = resolved.namespace;
+      ownerScope = resolved.scope;
       parts.shift();
     }
-    const key = `${owner}.${parts.join(".")}`;
-    if (seen.has(key)) throw new Error(`Circular metadata constant ${key}`);
-    const ast = index.getMetadata(owner)?.ast;
+    const key = `${metadataModuleKey(owner, ownerScope)}.${parts.join(".")}`;
+    if (seen.has(key)) throw new Error(`Circular metadata constant ${owner}.${parts.join(".")}`);
+    const ast = index.getMetadata(owner, ownerScope)?.ast;
     if (parts.length === 1 && Object.hasOwn(ast?.const ?? {}, parts[0]!)) {
       return evaluateDefault(
         index,
@@ -47,6 +52,8 @@ export function evaluateDefault(
         new Set([...seen, key]),
         depth + 1,
         binaryMode,
+        typeScope,
+        ownerScope,
       );
     }
     const enumeration = parts.length === 2 ? ast?.enum?.[parts[0]!] : undefined;
@@ -65,14 +72,33 @@ export function evaluateDefault(
             seen,
             depth + 1,
             binaryMode,
+            typeScope,
+            ownerScope,
           );
       }
     }
-    throw new Error(`Unresolved metadata constant ${key}`);
+    throw new Error(`Unresolved metadata constant ${owner}.${parts.join(".")}`);
   }
-  const resolved = index.resolveType(type, namespace);
-  const child = (childType: ValueType, owner: string, childValue: unknown) =>
-    evaluateDefault(index, mode, childType, owner, childValue, scope, seen, depth + 1, binaryMode);
+  const resolved = index.resolveType(type, namespace, new Set(), typeScope);
+  const child = (
+    childType: ValueType,
+    owner: string,
+    ownerScope: string | undefined,
+    childValue: unknown,
+  ) =>
+    evaluateDefault(
+      index,
+      mode,
+      childType,
+      owner,
+      childValue,
+      scope,
+      seen,
+      depth + 1,
+      binaryMode,
+      ownerScope,
+      valueScope,
+    );
   if (resolved.kind === "complex") {
     if (!Array.isArray(value)) throw new Error("Expected metadata collection constant");
     const container = resolved.type;
@@ -82,12 +108,14 @@ export function evaluateDefault(
           if (!entry || typeof entry !== "object" || !("key" in entry) || !("value" in entry))
             throw new Error("Invalid metadata map entry");
           return [
-            child(container.keyType, resolved.namespace, entry.key),
-            child(container.valueType, resolved.namespace, entry.value),
+            child(container.keyType, resolved.namespace, resolved.scope, entry.key),
+            child(container.valueType, resolved.namespace, resolved.scope, entry.value),
           ];
         }),
       );
-    const items = value.map((item) => child(container.valueType, resolved.namespace, item));
+    const items = value.map((item) =>
+      child(container.valueType, resolved.namespace, resolved.scope, item),
+    );
     return container.name === "set" ? new Set(items) : items;
   }
   if (resolved.kind === "struct" || resolved.kind === "union" || resolved.kind === "exception") {
@@ -100,7 +128,7 @@ export function evaluateDefault(
       const field = resolved.fields.find((item) => item.name === name);
       if (!field || values.has(field.name))
         throw new Error(`Unknown or duplicate metadata default field ${name}`);
-      values.set(field.name, child(field.type, resolved.namespace, entry.value));
+      values.set(field.name, child(field.type, resolved.namespace, resolved.scope, entry.value));
     }
     if (resolved.kind === "union") {
       if (values.size !== 1) throw new Error("Union default must contain exactly one field");
@@ -120,6 +148,8 @@ export function evaluateDefault(
               seen,
               depth + 1,
               binaryMode,
+              resolved.scope,
+              resolved.scope,
             ),
           );
         } else if (field.option === "required")

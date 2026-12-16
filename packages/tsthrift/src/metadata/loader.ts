@@ -1,3 +1,4 @@
+import { mergeMetadataGroups } from "./merge.ts";
 import type { Metadata } from "./types.ts";
 
 export type MetadataImportModule<Namespace extends string = string> =
@@ -75,11 +76,14 @@ export function createMetadataLoader<Namespace extends string>(
         new TypeError("Expected a namespace string or an array of namespace strings"),
       );
     }
-    return Promise.all([...new Set(selected)].map(load)).then((groups) => {
-      const modules = new Map<string, Metadata>();
-      for (const metadata of groups.flat()) modules.set(metadata.name, metadata);
-      return [...modules.values()];
-    });
+    const unique = [...new Set(selected)];
+    if (unique.length === 0) return Promise.resolve([]);
+    if (unique.length === 1) return load(unique[0]!);
+    return Promise.all(unique.map(load)).then((groups) =>
+      mergeMetadataGroups(
+        unique.map((entryName, index) => ({ entryName, modules: groups[index]! })),
+      ),
+    );
   };
 }
 

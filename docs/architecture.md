@@ -46,7 +46,7 @@ Thrift IDL
 The CLI generates TypeScript models, modular metadata modules (`load-metadata.ts` per namespace) with a
 `loadThriftMetadataByNamespaces(namespace | namespaces)` root loader resolving full transitive include closures, and optional
 monolithic `metadata.json` (when `--metadata-json` is provided).
-The root loader requires an explicit selection typed by the `THRIFT_NAMESPACES` name union and deduplicates combined results by module name;
+The root loader requires an explicit selection typed by the `THRIFT_NAMESPACES` name union; combining closures deduplicates equivalent modules while isolating conflicting transitive modules from different external packages via optional `scope` and `includeScopes` metadata fields;
 pass `THRIFT_NAMESPACES` to load all root namespaces. Namespace-local `loadThriftMetadata()`
 loaders keep their zero-argument signature. Metadata callbacks receive the requested namespace;
 pass a namespace-local loader directly or select a known root namespace in a zero-argument callback

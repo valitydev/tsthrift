@@ -1,4 +1,5 @@
 import { MetadataIndex } from "./index.ts";
+import { metadataModuleKey } from "./scope.ts";
 import type { BinaryMode, Field, I64Mode } from "./types.ts";
 import {
   type MethodCodec,
@@ -57,29 +58,30 @@ export async function createMetadataClient<T extends object = DynamicThriftClien
   const codecs = new MetadataCodecs(index, mode, binaryMode);
   const methods: Record<string, MethodCodec> = Object.create(null);
   const visited = new Set<string>();
-  const addService = (namespace: string, name: string) => {
-    const key = `${namespace}.${name}`;
-    if (visited.has(key)) throw new Error(`Circular service inheritance: ${key}`);
+  const addService = (namespace: string, name: string, scope?: string) => {
+    const key = `${metadataModuleKey(namespace, scope)}.${name}`;
+    const displayKey = scope ? `${scope}:${namespace}.${name}` : `${namespace}.${name}`;
+    if (visited.has(key)) throw new Error(`Circular service inheritance: ${displayKey}`);
     visited.add(key);
-    const service = index.getMetadata(namespace)?.ast.service?.[name];
-    if (!service) throw new Error(`Unknown metadata service ${key}`);
+    const service = index.getMetadata(namespace, scope)?.ast.service?.[name];
+    if (!service) throw new Error(`Unknown metadata service ${displayKey}`);
     if (service.extends) {
-      const parent = index.resolveName(service.extends, namespace);
-      addService(parent.namespace, parent.name);
+      const parent = index.resolveName(service.extends, namespace, scope);
+      addService(parent.namespace, parent.name, parent.scope);
     }
     const seenInService = new Set<string>();
     for (const method of Object.values(service.functions)) {
       const methodName = thriftMethodName(method.name, Boolean(config.lowerCaseMethods));
       if (seenInService.has(methodName)) {
-        throw new Error(`Method name collision in ${key}: ${methodName}`);
+        throw new Error(`Method name collision in ${displayKey}: ${methodName}`);
       }
       seenInService.add(methodName);
       if (["then", "promise"].includes(methodName))
         throw new Error(`A metadata client cannot expose the reserved method ${methodName}`);
       if (method.oneway && (method.type !== "void" || method.throws.length))
-        throw new Error(`Invalid oneway method ${key}.${method.name}`);
+        throw new Error(`Invalid oneway method ${displayKey}.${method.name}`);
       if (method.throws.some((field) => field.id === 0 || field.name === "success"))
-        throw new Error(`Exception collides with result field: ${key}.${method.name}`);
+        throw new Error(`Exception collides with result field: ${displayKey}.${method.name}`);
       const result: Field[] =
         method.type === "void" ? [] : [{ id: 0, name: "success", type: method.type }];
       result.push(
@@ -89,16 +91,16 @@ export async function createMetadataClient<T extends object = DynamicThriftClien
           defaultValue: undefined,
         })),
       );
-      const args = codecs.fields(method.args, namespace);
-      const reply = codecs.fields(result, namespace);
+      const args = codecs.fields(method.args, namespace, 0, scope);
+      const reply = codecs.fields(result, namespace, 0, scope);
       methods[methodName] = {
         wireName: method.name,
-        args: struct(`${key}.${method.name}.args`, () => args),
+        args: struct(`${displayKey}.${method.name}.args`, () => args),
         argumentNames: method.args.map((field) => field.name),
-        result: struct(`${key}.${method.name}.result`, () => reply),
+        result: struct(`${displayKey}.${method.name}.result`, () => reply),
         exceptions: method.throws.map((field) => {
           const typeStr = typeof field.type === "string" ? field.type : "";
-          const resolved = index.resolveType(typeStr, namespace);
+          const resolved = index.resolveType(typeStr, namespace, new Set(), scope);
           if (resolved.kind !== "exception") throw new TypeError("Expected declared exception");
           return { name: field.name, type: `${resolved.namespace}.${resolved.name}` };
         }),
