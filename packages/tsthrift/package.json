@@ -1,6 +1,6 @@
 {
   "name": "@vality/tsthrift",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Thrift client, transport, and runtime for TypeScript and the web.",
   "homepage": "https://github.com/valitydev/tsthrift#readme",
   "bugs": {
