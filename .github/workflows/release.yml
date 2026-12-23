@@ -31,7 +31,7 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "${{ github.event.workflow_run.head_sha }}"
 
       - name: Setup Vite+ and Node.js
-        uses: voidzero-dev/setup-vp@v1.22.1
+        uses: voidzero-dev/setup-vp@v1.23.1
         with:
           node-version: "lts"
           cache: true
@@ -44,7 +44,7 @@ jobs:
 
       - name: Create Release Pull Request or Publish to npm
         id: changesets
-        uses: changesets/action@v2.1.2
+        uses: changesets/action@v2.2.0
         with:
           version-script: vp run version-packages
           publish-script: vp exec changeset publish
